@@ -1,0 +1,12 @@
+services:
+  kanyegram-store-bot:
+    build: ./bots/kanyegram-store
+    container_name: kanyegram-store-bot
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DB_PATH: /data/store.sqlite3
+    volumes:
+      - kanyegram_store_data:/data
+volumes:
+  kanyegram_store_data:
