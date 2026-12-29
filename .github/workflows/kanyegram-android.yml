@@ -1,0 +1,96 @@
+name: KanyeGram Android APK
+
+on:
+  push:
+    branches:
+      - kanyegram-android-client
+    paths:
+      - ".github/workflows/kanyegram-android.yml"
+      - "scripts/patch_kanyegram_android.py"
+  workflow_dispatch:
+    inputs:
+      server_host:
+        description: "Public IP or DNS name of the KanyeGram MTProto server"
+        required: true
+        default: "31.77.147.119"
+        type: string
+      server_port:
+        description: "MTProto port"
+        required: true
+        default: "2398"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      SERVER_HOST: ${{ github.event.inputs.server_host || '31.77.147.119' }}
+      SERVER_PORT: ${{ github.event.inputs.server_port || '2398' }}
+    steps:
+      - name: Checkout KanyeGram build scripts
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android toolchain
+        run: |
+          sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
+
+      - name: Fetch this server's public MTProto descriptor
+        run: |
+          set -euo pipefail
+          echo "Checking http://${SERVER_HOST}:${SERVER_PORT}/owpengram/server-info"
+          curl --fail --silent --show-error --max-time 20 \
+            "http://${SERVER_HOST}:${SERVER_PORT}/owpengram/server-info" \
+            --output server-info.json
+          python3 -m json.tool server-info.json >/dev/null
+          python3 - <<'PY'
+          import json
+          d=json.load(open("server-info.json"))
+          assert d.get("dc_id") == 2, f"Expected DC 2, got {d.get('dc_id')}"
+          assert d.get("rsa_public_key_pem", "").startswith("-----BEGIN RSA PUBLIC KEY-----")
+          print("Server descriptor OK; DC:", d["dc_id"])
+          PY
+
+      - name: Download Gramsrv-compatible Android source
+        run: |
+          git clone --recursive --depth 1 --shallow-submodules \
+            https://github.com/iamxvbaba/gramsrv-telegram.git app-src
+          git -C app-src checkout ac170f3b221f8520573e3edd3965a80512245447
+          git -C app-src submodule update --init --recursive --depth 1
+
+      - name: Patch endpoint, server RSA key and KanyeGram branding
+        run: |
+          python3 -m pip install --user cryptography
+          python3 scripts/patch_kanyegram_android.py \
+            --app-dir app-src \
+            --host "${SERVER_HOST}" \
+            --port "${SERVER_PORT}" \
+            --server-info server-info.json
+
+      - name: Build ARM64 test APK
+        working-directory: app-src
+        env:
+          GRADLE_OPTS: "-Dorg.gradle.daemon=false -Dorg.gradle.parallel=false"
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon --stacktrace :TMessagesProj_App:assembleAfatDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: KanyeGram-Android-ARM64-test
+          path: app-src/TMessagesProj_App/build/outputs/apk/afat/debug/app.apk
+          if-no-files-found: error
+          retention-days: 14
