@@ -72,8 +72,9 @@ jobs:
 
       - name: Patch endpoint, server RSA key and KanyeGram branding
         run: |
-          python3 -m pip install --user cryptography
-          python3 scripts/patch_kanyegram_android.py \
+          python3 -m venv .build-venv
+          .build-venv/bin/pip install cryptography
+          .build-venv/bin/python scripts/patch_kanyegram_android.py \
             --app-dir app-src \
             --host "${SERVER_HOST}" \
             --port "${SERVER_PORT}" \
