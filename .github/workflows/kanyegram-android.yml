@@ -52,7 +52,9 @@ jobs:
 
       - name: Install Android toolchain
         run: |
-          set -euo pipefail
+          # sdkmanager exits after consuming the license prompts; `yes` then
+          # receives SIGPIPE. Do not enable pipefail for this pipeline.
+          set -eu
           yes | "$SDKMANAGER" --licenses >/dev/null
           "$SDKMANAGER" --install \
             "platforms;android-36" \
