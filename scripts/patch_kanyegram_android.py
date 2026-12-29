@@ -62,7 +62,7 @@ def main() -> None:
     )
     source = replace_once(
         source,
-        r'serverPublicKeys\\.emplace_back\\("-----BEGIN RSA PUBLIC KEY-----\\\\n".*?serverPublicKeysFingerprints\\.push_back\\(0x[0-9a-fA-F]+\\);',
+        r'serverPublicKeys\.emplace_back\("-----BEGIN RSA PUBLIC KEY-----\\n".*?serverPublicKeysFingerprints\.push_back\(0x[0-9a-fA-F]+\);',
         block,
         "server RSA public key",
     )
@@ -72,7 +72,7 @@ def main() -> None:
     source = connections.read_text()
     source = replace_once(
         source,
-        r'TcpAddress\\("10\\.172\\.61\\.102",\\s*2398,\\s*TcpAddressFlagStatic,\\s*""\\)',
+        r'TcpAddress\("10\.172\.61\.102",\s*2398,\s*TcpAddressFlagStatic,\s*""\)',
         f'TcpAddress("{args.host}", {args.port}, TcpAddressFlagStatic, "")',
         "MTProto endpoint",
     )
@@ -104,8 +104,8 @@ def main() -> None:
     patched_names = 0
     for strings in (args.app_dir / "TMessagesProj/src/main/res").glob("values*/strings.xml"):
         source = strings.read_text()
-        updated = re.sub(r'(<string\\s+name="AppName">).*?(</string>)', r'\\1KanyeGram\\2', source, count=1)
-        updated = re.sub(r'(<string\\s+name="AppNameBeta">).*?(</string>)', r'\\1KanyeGram Beta\\2', updated, count=1)
+        updated = re.sub(r'(<string\s+name="AppName">).*?(</string>)', r'\1KanyeGram\2', source, count=1)
+        updated = re.sub(r'(<string\s+name="AppNameBeta">).*?(</string>)', r'\1KanyeGram Beta\2', updated, count=1)
         if updated != source:
             strings.write_text(updated)
             patched_names += 1
