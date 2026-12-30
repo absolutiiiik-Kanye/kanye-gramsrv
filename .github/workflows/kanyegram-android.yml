@@ -12,15 +12,16 @@ on:
 permissions:
   contents: read
 
+# A newer push replaces an older pending build for this branch.
 concurrency:
   group: kanyegram-android-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   build:
     name: Build KanyeGram Android (ARM64)
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 180
     steps:
       - name: Checkout KanyeGram build configuration
         uses: actions/checkout@v4
@@ -35,14 +36,28 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
 
+      - name: Show runner capacity
+        run: |
+          set -euo pipefail
+          echo "===== CPU ====="
+          nproc
+          echo "===== MEMORY ====="
+          free -h
+          echo "===== DISK ====="
+          df -h "$GITHUB_WORKSPACE"
+
       - name: Install Android toolchain
         run: |
-          yes | sdkmanager --licenses >/dev/null || true
+          set -e
+          set +o pipefail
+          yes | sdkmanager --licenses >/dev/null
+          set -o pipefail
           sdkmanager --install \
             "platforms;android-36" \
             "build-tools;36.0.0" \
             "ndk;27.2.12479018" \
             "cmake;3.22.1"
+          sdkmanager --list_installed
 
       - name: Fetch pinned official OpenGram Android source
         run: |
@@ -53,6 +68,9 @@ jobs:
           git -C app-src submodule update --init --recursive --depth 1
           test -f app-src/gradlew
           test -f app-src/TMessagesProj_AppStandalone/build.gradle
+          echo "OpenGram source: $(git -C app-src rev-parse HEAD)"
+          echo "Gradle wrapper:"
+          grep '^distributionUrl=' app-src/gradle/wrapper/gradle-wrapper.properties
 
       - name: Apply KanyeGram identity
         run: |
@@ -78,12 +96,12 @@ jobs:
           for path in (root / "TMessagesProj/src/main/res").glob("values*/strings.xml"):
               original = path.read_text()
               updated = re.sub(
-                  r'(<string\s+name="AppName">).*?(</string>)',
-                  r'\1KanyeGram\2', original, count=1, flags=re.S
+                  r'(<string\\s+name="AppName">).*?(</string>)',
+                  r'\\1KanyeGram\\2', original, count=1, flags=re.S
               )
               updated = re.sub(
-                  r'(<string\s+name="AppNameBeta">).*?(</string>)',
-                  r'\1KanyeGram Beta\2', updated, count=1, flags=re.S
+                  r'(<string\\s+name="AppNameBeta">).*?(</string>)',
+                  r'\\1KanyeGram Beta\\2', updated, count=1, flags=re.S
               )
               if updated != original:
                   path.write_text(updated)
@@ -95,6 +113,7 @@ jobs:
 
       - name: Create CI-only debug signing key
         run: |
+          set -euo pipefail
           mkdir -p app-src/TMessagesProj/config
           keytool -genkeypair -noprompt \
             -keystore app-src/TMessagesProj/config/release.keystore \
@@ -102,26 +121,60 @@ jobs:
             -alias androidkey -keyalg RSA -keysize 2048 -validity 3650 \
             -dname "CN=KanyeGram CI, OU=Development, O=KanyeGram, C=UZ"
 
-      - name: Build ARM64 debug APK
+      - name: Build ARM64-compatible standalone APK
         working-directory: app-src
-        env:
-          GRADLE_OPTS: "-Dorg.gradle.daemon=false -Dorg.gradle.parallel=false -Dorg.gradle.workers.max=2"
         run: |
+          set -euo pipefail
           chmod +x gradlew
-          ./gradlew --no-daemon --stacktrace :TMessagesProj_AppStandalone:assembleAfatDebug
+          ./gradlew --version
+          ./gradlew \
+            --no-daemon \
+            --stacktrace \
+            --console=plain \
+            -Dorg.gradle.jvmargs="-Xmx6g -XX:MaxMetaspaceSize=1g" \
+            -Dorg.gradle.parallel=false \
+            -Dorg.gradle.workers.max=2 \
+            :TMessagesProj_AppStandalone:assembleAfatDebug
 
-      - name: Verify APK output
+      - name: Verify APK package, signature and ARM64 libraries
         run: |
           set -euo pipefail
           APK="app-src/TMessagesProj_AppStandalone/build/outputs/apk/afat/debug/app.apk"
           test -s "$APK"
-          sha256sum "$APK"
+          APKSIGNER="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          AAPT="$ANDROID_HOME/build-tools/36.0.0/aapt"
+          "$APKSIGNER" verify --verbose "$APK"
+          "$AAPT" dump badging "$APK" | tee apk-badging.txt
+          grep -F "package: name='com.kanyegram.android'" apk-badging.txt
+          grep -F "application-label:'KanyeGram'" apk-badging.txt
+          python3 - "$APK" <<'PY'
+          import sys, zipfile
+          apk = sys.argv[1]
+          with zipfile.ZipFile(apk) as z:
+              libs = [n for n in z.namelist() if n.startswith("lib/arm64-v8a/") and n.endswith(".so")]
+              if not libs:
+                  raise SystemExit("APK has no ARM64 native libraries")
+              print(f"ARM64 native libraries verified: {len(libs)}")
+          PY
+          sha256sum "$APK" | tee apk-sha256.txt
           file "$APK"
+          {
+            echo "Application: KanyeGram"
+            echo "Package: com.kanyegram.android"
+            echo "Version: 1.0.0 (versionCode 1)"
+            echo "Source: owpengram/owpengram-android-client"
+            echo "Source commit: 93aef4e249ed99b82ff90fa07b2c16297be87756"
+            echo "Build type: standalone debug (CI-only signing key)"
+            echo "ABI: universal afat APK; ARM64 libraries verified"
+            cat apk-sha256.txt
+          } > build-info.txt
 
-      - name: Upload KanyeGram APK
+      - name: Upload verified KanyeGram APK
         uses: actions/upload-artifact@v4
         with:
           name: KanyeGram-Android-ARM64-debug
-          path: app-src/TMessagesProj_AppStandalone/build/outputs/apk/afat/debug/app.apk
+          path: |
+            app-src/TMessagesProj_AppStandalone/build/outputs/apk/afat/debug/app.apk
+            build-info.txt
           if-no-files-found: error
           retention-days: 14
