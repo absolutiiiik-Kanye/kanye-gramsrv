@@ -3,110 +3,125 @@ name: KanyeGram Android APK
 on:
   push:
     branches:
-      - kanyegram-android-client
+      - kanyegram-android-opengram
     paths:
       - ".github/workflows/kanyegram-android.yml"
-      - "scripts/patch_kanyegram_android.py"
+      - "ANDROID_CLIENT_BUILD.md"
   workflow_dispatch:
-    inputs:
-      server_host:
-        description: "Public IP or DNS name of the KanyeGram MTProto server"
-        required: true
-        default: "31.77.147.119"
-        type: string
-      server_port:
-        description: "MTProto port"
-        required: true
-        default: "2398"
-        type: string
 
 permissions:
   contents: read
 
+concurrency:
+  group: kanyegram-android-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build:
+    name: Build KanyeGram Android (ARM64)
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    env:
-      SERVER_HOST: ${{ github.event.inputs.server_host || '31.77.147.119' }}
-      SERVER_PORT: ${{ github.event.inputs.server_port || '2398' }}
+    timeout-minutes: 120
     steps:
-      - name: Checkout KanyeGram build scripts
+      - name: Checkout KanyeGram build configuration
         uses: actions/checkout@v4
 
-      - name: Set up Java
+      - name: Set up Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
+          cache: gradle
 
-      - name: Configure preinstalled Android SDK
-        run: |
-          echo "ANDROID_HOME=/usr/local/lib/android/sdk" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=/usr/local/lib/android/sdk" >> "$GITHUB_ENV"
-          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | sort -V | tail -n 1)"
-          test -x "$SDKMANAGER"
-          echo "SDKMANAGER=$SDKMANAGER" >> "$GITHUB_ENV"
-          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
-          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
 
       - name: Install Android toolchain
         run: |
-          # sdkmanager exits after consuming the license prompts; `yes` then
-          # receives SIGPIPE. Do not enable pipefail for this pipeline.
-          set -eu
-          yes | "$SDKMANAGER" --licenses >/dev/null
-          "$SDKMANAGER" --install \
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager --install \
             "platforms;android-36" \
             "build-tools;36.0.0" \
             "ndk;27.2.12479018" \
             "cmake;3.22.1"
 
-      - name: Fetch this server's public MTProto descriptor
+      - name: Fetch pinned official OpenGram Android source
         run: |
           set -euo pipefail
-          echo "Checking http://${SERVER_HOST}:${SERVER_PORT}/owpengram/server-info"
-          curl --fail --silent --show-error --max-time 20 \
-            "http://${SERVER_HOST}:${SERVER_PORT}/owpengram/server-info" \
-            --output server-info.json
-          python3 -m json.tool server-info.json >/dev/null
+          git clone https://github.com/owpengram/owpengram-android-client.git app-src
+          git -C app-src fetch --depth 1 origin 93aef4e249ed99b82ff90fa07b2c16297be87756
+          git -C app-src checkout --detach 93aef4e249ed99b82ff90fa07b2c16297be87756
+          git -C app-src submodule update --init --recursive --depth 1
+          test -f app-src/gradlew
+          test -f app-src/TMessagesProj_AppStandalone/build.gradle
+
+      - name: Apply KanyeGram identity
+        run: |
+          set -euo pipefail
           python3 - <<'PY'
-          import json
-          d=json.load(open("server-info.json"))
-          assert d.get("dc_id") == 2, f"Expected DC 2, got {d.get('dc_id')}"
-          assert d.get("rsa_public_key_pem", "").startswith("-----BEGIN RSA PUBLIC KEY-----")
-          print("Server descriptor OK; DC:", d["dc_id"])
+          from pathlib import Path
+          import re
+
+          root = Path("app-src")
+          props = root / "gradle.properties"
+          text = props.read_text()
+          for key, value in (
+              ("APP_PACKAGE", "com.kanyegram.android"),
+              ("APP_VERSION_CODE", "1"),
+              ("APP_VERSION_NAME", "1.0.0"),
+          ):
+              text, count = re.subn(rf"(?m)^{key}=.*$", f"{key}={value}", text)
+              if count != 1:
+                  raise SystemExit(f"Expected one {key} setting, found {count}")
+          props.write_text(text)
+
+          changed = 0
+          for path in (root / "TMessagesProj/src/main/res").glob("values*/strings.xml"):
+              original = path.read_text()
+              updated = re.sub(
+                  r'(<string\s+name="AppName">).*?(</string>)',
+                  r'\1KanyeGram\2', original, count=1, flags=re.S
+              )
+              updated = re.sub(
+                  r'(<string\s+name="AppNameBeta">).*?(</string>)',
+                  r'\1KanyeGram Beta\2', updated, count=1, flags=re.S
+              )
+              if updated != original:
+                  path.write_text(updated)
+                  changed += 1
+          if changed == 0:
+              raise SystemExit("Could not locate OpenGram app-name resources")
+          print(f"Branded {changed} locale files; applicationId=com.kanyegram.android")
           PY
 
-      - name: Download Gramsrv-compatible Android source
+      - name: Create CI-only debug signing key
         run: |
-          git clone --recursive --depth 1 --shallow-submodules \
-            https://github.com/iamxvbaba/gramsrv-telegram.git app-src
-          git -C app-src checkout ac170f3b221f8520573e3edd3965a80512245447
-          git -C app-src submodule update --init --recursive --depth 1
+          mkdir -p app-src/TMessagesProj/config
+          keytool -genkeypair -noprompt \
+            -keystore app-src/TMessagesProj/config/release.keystore \
+            -storepass android -keypass android \
+            -alias androidkey -keyalg RSA -keysize 2048 -validity 3650 \
+            -dname "CN=KanyeGram CI, OU=Development, O=KanyeGram, C=UZ"
 
-      - name: Patch endpoint, server RSA key and KanyeGram branding
-        run: |
-          python3 -m venv .build-venv
-          .build-venv/bin/pip install cryptography
-          .build-venv/bin/python scripts/patch_kanyegram_android.py \
-            --app-dir app-src \
-            --host "${SERVER_HOST}" \
-            --port "${SERVER_PORT}" \
-            --server-info server-info.json
-
-      - name: Build ARM64 test APK
+      - name: Build ARM64 debug APK
         working-directory: app-src
         env:
-          GRADLE_OPTS: "-Dorg.gradle.daemon=false -Dorg.gradle.parallel=false"
+          GRADLE_OPTS: "-Dorg.gradle.daemon=false -Dorg.gradle.parallel=false -Dorg.gradle.workers.max=2"
         run: |
           chmod +x gradlew
-          ./gradlew --no-daemon --stacktrace :TMessagesProj_App:assembleAfatDebug
+          ./gradlew --no-daemon --stacktrace :TMessagesProj_AppStandalone:assembleAfatDebug
 
-      - name: Upload APK
+      - name: Verify APK output
+        run: |
+          set -euo pipefail
+          APK="app-src/TMessagesProj_AppStandalone/build/outputs/apk/afat/debug/app.apk"
+          test -s "$APK"
+          sha256sum "$APK"
+          file "$APK"
+
+      - name: Upload KanyeGram APK
         uses: actions/upload-artifact@v4
         with:
-          name: KanyeGram-Android-ARM64-test
-          path: app-src/TMessagesProj_App/build/outputs/apk/afat/debug/app.apk
+          name: KanyeGram-Android-ARM64-debug
+          path: app-src/TMessagesProj_AppStandalone/build/outputs/apk/afat/debug/app.apk
           if-no-files-found: error
           retention-days: 14
