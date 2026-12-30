@@ -1,0 +1,119 @@
+name: KanyeGram Android APK
+
+on:
+  push:
+    branches:
+      - kanyegram-android-opengram
+    paths:
+      - ".github/workflows/kanyegram-android.yml"
+      - "ANDROID_CLIENT_BUILD.md"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kanyegram-android-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build KanyeGram Android (ARM64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: Checkout KanyeGram build configuration
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android toolchain
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager --install \
+            "platforms;android-36" \
+            "build-tools;36.0.0" \
+            "ndk;27.2.12479018" \
+            "cmake;3.22.1"
+
+      - name: Fetch pinned official OpenGram Android source
+        run: |
+          set -euo pipefail
+          git clone https://github.com/owpengram/owpengram-android-client.git app-src
+          git -C app-src fetch --depth 1 origin 93aef4e249ed99b82ff90fa07b2c16297be87756
+          git -C app-src checkout --detach 93aef4e249ed99b82ff90fa07b2c16297be87756
+          git -C app-src submodule update --init --recursive --depth 1
+          test -f app-src/gradlew
+          test -f app-src/TMessagesProj_AppStandalone/build.gradle
+
+      - name: Apply KanyeGram application identity
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          root = Path("app-src")
+          props = root / "gradle.properties"
+          text = props.read_text()
+          text, count = re.subn(r"(?m)^APP_PACKAGE=.*$", "APP_PACKAGE=com.kanyegram.android", text)
+          if count != 1:
+              raise SystemExit(f"Expected one APP_PACKAGE setting, found {count}")
+          text, count = re.subn(r"(?m)^APP_VERSION_CODE=.*$", "APP_VERSION_CODE=1", text)
+          if count != 1:
+              raise SystemExit(f"Expected one APP_VERSION_CODE setting, found {count}")
+          text, count = re.subn(r"(?m)^APP_VERSION_NAME=.*$", "APP_VERSION_NAME=1.0.0", text)
+          if count != 1:
+              raise SystemExit(f"Expected one APP_VERSION_NAME setting, found {count}")
+          props.write_text(text)
+
+          changed = 0
+          for path in (root / "TMessagesProj/src/main/res").glob("values*/strings.xml"):
+              original = path.read_text()
+              updated = re.sub(
+                  r'(<string\s+name="AppName">).*?(</string>)',
+                  r'\\1KanyeGram\\2', original, count=1, flags=re.S
+              )
+              updated = re.sub(
+                  r'(<string\s+name="AppNameBeta">).*?(</string>)',
+                  r'\\1KanyeGram Beta\\2', updated, count=1, flags=re.S
+              )
+              if updated != original:
+                  path.write_text(updated)
+                  changed += 1
+          if changed == 0:
+              raise SystemExit("Could not locate OpenGram app-name resources")
+          print(f"Branded {changed} locale resource files; applicationId=com.kanyegram.android")
+          PY
+
+      - name: Build ARM64 debug APK
+        working-directory: app-src
+        env:
+          GRADLE_OPTS: "-Dorg.gradle.daemon=false -Dorg.gradle.parallel=false -Dorg.gradle.workers.max=2"
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon --stacktrace :TMessagesProj_AppStandalone:assembleAfatDebug
+
+      - name: Verify APK output
+        run: |
+          set -euo pipefail
+          APK="app-src/TMessagesProj_AppStandalone/build/outputs/apk/afat/debug/app.apk"
+          test -s "$APK"
+          sha256sum "$APK"
+          file "$APK"
+
+      - name: Upload KanyeGram APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: KanyeGram-Android-ARM64-debug
+          path: app-src/TMessagesProj_AppStandalone/build/outputs/apk/afat/debug/app.apk
+          if-no-files-found: error
+          retention-days: 14
