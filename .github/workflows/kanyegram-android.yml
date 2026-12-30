@@ -99,11 +99,11 @@ jobs:
               original = path.read_text()
               updated, app_count = re.subn(
                   r'(<string[^>]*name="AppName"[^>]*>).*?(</string>)',
-                  r'\\1KanyeGram\\2', original, count=1, flags=re.S
+                  r'\1KanyeGram\2', original, count=1, flags=re.S
               )
               updated, beta_count = re.subn(
                   r'(<string[^>]*name="AppNameBeta"[^>]*>).*?(</string>)',
-                  r'\\1KanyeGram Beta\\2', updated, count=1, flags=re.S
+                  r'\1KanyeGram Beta\2', updated, count=1, flags=re.S
               )
               app_name_count += app_count
               beta_name_count += beta_count
