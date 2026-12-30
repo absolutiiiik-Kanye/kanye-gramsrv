@@ -93,22 +93,31 @@ jobs:
           props.write_text(text)
 
           changed = 0
+          app_name_count = 0
+          beta_name_count = 0
           for path in (root / "TMessagesProj/src/main/res").glob("values*/strings.xml"):
               original = path.read_text()
-              updated = re.sub(
-                  r'(<string\\s+name="AppName">).*?(</string>)',
+              updated, app_count = re.subn(
+                  r'(<string[^>]*name="AppName"[^>]*>).*?(</string>)',
                   r'\\1KanyeGram\\2', original, count=1, flags=re.S
               )
-              updated = re.sub(
-                  r'(<string\\s+name="AppNameBeta">).*?(</string>)',
+              updated, beta_count = re.subn(
+                  r'(<string[^>]*name="AppNameBeta"[^>]*>).*?(</string>)',
                   r'\\1KanyeGram Beta\\2', updated, count=1, flags=re.S
               )
+              app_name_count += app_count
+              beta_name_count += beta_count
               if updated != original:
                   path.write_text(updated)
                   changed += 1
-          if changed == 0:
-              raise SystemExit("Could not locate OpenGram app-name resources")
-          print(f"Branded {changed} locale files; applicationId=com.kanyegram.android")
+          if not app_name_count or not beta_name_count:
+              raise SystemExit(
+                  f"App-name resources missing: AppName={app_name_count}, AppNameBeta={beta_name_count}"
+              )
+          print(
+              f"Branded {changed} locale files; AppName={app_name_count}, "
+              f"AppNameBeta={beta_name_count}; applicationId=com.kanyegram.android"
+          )
           PY
 
       - name: Create CI-only debug signing key
